@@ -15,6 +15,7 @@ schedule do
 end
 
 # How much artificial light is wanted (0–1) before daylight is subtracted.
+# What is left decides how many stages of a group are on.
 demand = curve(
   [:bed + 1.h,   0.0],
   [:wake,        0.0],
@@ -22,6 +23,14 @@ demand = curve(
   ["17:00",      1.0],
   [:bed - 3.h,   0.6],
   [:bed - 1.h,   0.25])
+
+# How bright the lights that are on are (0–100): full during the day,
+# dimming from three hours before bed.
+brightness = curve(
+  [:wake,        100],
+  [:bed - 3.h,   100],
+  [:bed - 1.h,    35],
+  [:bed + 1.h,    35])
 
 # Colour temperature in kelvin.
 warmth = curve(
@@ -83,5 +92,6 @@ on "Hallway/Motion", :clear do
 end
 
 on "Sun", :sun do |sun, now|
-  adapt all_groups, "Living Room/Light", need: demand.at(now), kelvin: warmth.at(now), transition: 60
+  adapt all_groups, "Living Room/Light", need: demand.at(now),
+        brightness: brightness.at(now), kelvin: warmth.at(now), transition: 60
 end

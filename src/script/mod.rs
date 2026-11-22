@@ -120,6 +120,8 @@ pub(crate) struct SetValues {
 pub(crate) struct AdaptValues {
     /// 0–1, before room daylight is subtracted.
     pub need: Option<f64>,
+    /// 0–100: what each light that is on gets.
+    pub brightness: Option<f64>,
     pub kelvin: Option<f64>,
     /// Seconds.
     pub transition: Option<f64>,
@@ -387,6 +389,7 @@ mod tests {
                 targets: vec!["Kitchen/Spots".into()],
                 values: AdaptValues {
                     need: None,
+                    brightness: None,
                     kelvin: Some(4000.0),
                     transition: Some(60.0),
                 },
@@ -395,7 +398,7 @@ mod tests {
     }
 
     #[test]
-    fn the_example_config_adapts_by_need_and_warmth() {
+    fn the_example_config_adapts_by_need_brightness_and_warmth() {
         let (mut script, model) = load(include_str!("../../examples/config.rb"));
         let sun = model
             .triggers
@@ -413,6 +416,7 @@ mod tests {
             values:
                 AdaptValues {
                     need: Some(need),
+                    brightness: Some(brightness),
                     kelvin: Some(kelvin),
                     ..
                 },
@@ -422,6 +426,7 @@ mod tests {
         };
         assert_eq!(targets, &["Kitchen/Spots", "Living Room/Light"]);
         assert_eq!(*need, 1.0, "full demand at noon");
+        assert_eq!(*brightness, 100.0, "full brightness at noon");
         assert!((3000.0..=4000.0).contains(kelvin), "{kelvin}");
     }
 
@@ -729,24 +734,34 @@ end"#,
     }
 
     #[test]
-    fn adapt_points_brightness_users_to_need() {
+    fn adapt_needs_a_value_and_takes_numbers() {
         let (mut script, model) = load(
             r#"on "Clock", at: "06:30" do
-  adapt all_groups, brightness: 50
+  adapt all_groups, transition: 60
+end
+on "Clock", at: "07:30" do
+  adapt all_groups, brightness: "bright"
 end"#,
         );
-        let error = script
-            .run(
-                model.triggers[0].proc_id,
-                &BlockArgs::Clock {
-                    now: chrono::Local::now(),
-                },
+        let run = |script: &mut Script, trigger: usize| {
+            let args = BlockArgs::Clock {
+                now: chrono::Local::now(),
+            };
+            let result = script.run(
+                model.triggers[trigger].proc_id,
+                &args,
                 &serde_json::json!({}),
-            )
-            .unwrap_err();
+            );
+            describe(&result.unwrap_err())
+        };
         assert_eq!(
-            describe(&error),
-            "adapt takes need: (0–1) instead of brightness:"
+            run(&mut script, 0),
+            "adapt needs at least one of need:, brightness:, kelvin:"
+        );
+        assert!(
+            run(&mut script, 1).contains("brightness: must be a number, got \"bright\""),
+            "{}",
+            run(&mut script, 1)
         );
     }
 

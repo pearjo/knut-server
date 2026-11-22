@@ -69,9 +69,25 @@ fn adapt(targets: &[&str], values: AdaptValues) -> Vec<Action> {
     }]
 }
 
-fn need(need: f64) -> AdaptValues {
+fn need_and_brightness(need: f64, brightness: f64) -> AdaptValues {
     AdaptValues {
         need: Some(need),
+        brightness: Some(brightness),
+        ..Default::default()
+    }
+}
+
+fn brightness(brightness: f64) -> AdaptValues {
+    AdaptValues {
+        brightness: Some(brightness),
+        ..Default::default()
+    }
+}
+
+/// A command a user gives, setting the value HomeKit shows.
+fn value(value: f64) -> EntityCommand {
+    EntityCommand {
+        level: Some(Level::Value(value)),
         ..Default::default()
     }
 }
@@ -142,53 +158,97 @@ async fn adapt_moves_only_auto_entities_and_is_used_when_switching_on() {
 }
 
 #[tokio::test]
-async fn adapt_subtracts_room_daylight_from_the_need() {
+async fn the_need_after_daylight_picks_the_stages_and_brightness_lights_them() {
     let mut h = harness("need");
     // Full sky, sun behind the south window: the kitchen gets 0.5 × 1.0 daylight.
     h.engine.sun = Some(sun::SunPosition {
         elevation: 30.0,
         azimuth: 0.0,
     });
-    let both = |value| adapt(&["Kitchen/Spots", "Hallway/Light"], need(value));
-    let brightness = |h: &Harness, path| h.engine.state(path).brightness;
+    let both = |need, brightness| {
+        let values = need_and_brightness(need, brightness);
+        adapt(&["Kitchen/Spots", "Hallway/Light"], values)
+    };
+    let spots = |h: &Harness| (h.lit("Kitchen/spot1"), h.lit("Kitchen/spot2"));
     h.homekit("Kitchen/Spots", Change::On(true)).await;
     h.homekit("Hallway/Light", Change::On(true)).await;
 
-    h.engine.execute(both(0.8), Origin::Automation).await;
-    assert!(
-        (brightness(&h, "Kitchen/Spots") - 30.0).abs() < 1e-9,
-        "daylight subtracted"
-    );
-    assert!(
-        (brightness(&h, "Kitchen/spot2") - 15.0).abs() < 1e-9,
-        "then the mapping"
+    h.engine.execute(both(0.8, 70.0), Origin::Automation).await;
+    assert_eq!(
+        spots(&h),
+        (None, Some(35.0)),
+        "a need of 0.3 after daylight takes one stage, at the brightness through the mapping"
     );
     assert_eq!(
-        brightness(&h, "Hallway/Light"),
-        80.0,
-        "no daylight in the hallway"
+        h.engine.state("Kitchen/Spots").brightness,
+        35.0,
+        "HomeKit shows the mean over both spots"
+    );
+    assert_eq!(
+        h.lit("Hallway/Light"),
+        Some(70.0),
+        "a light on its own takes the brightness"
     );
 
-    h.engine.execute(both(0.3), Origin::Automation).await;
+    h.engine.execute(both(0.3, 70.0), Origin::Automation).await;
     assert_eq!(
-        brightness(&h, "Kitchen/Spots"),
-        COMFORT_MINIMUM,
-        "daylight exceeds the need"
+        spots(&h),
+        (None, Some(35.0)),
+        "daylight exceeds the need: the first stage stays on"
     );
-    h.engine.execute(both(0.0), Origin::Automation).await;
-    assert_eq!(brightness(&h, "Hallway/Light"), COMFORT_MINIMUM);
+    h.engine.execute(both(1.0, 70.0), Origin::Automation).await;
+    assert_eq!(spots(&h), (Some(70.0), Some(35.0)));
+    assert_eq!(h.engine.state("Kitchen/Spots").brightness, 70.0);
+
+    h.engine.execute(both(1.0, 2.0), Origin::Automation).await;
+    assert_eq!(h.lit("Hallway/Light"), Some(COMFORT_MINIMUM));
+}
+
+#[tokio::test]
+async fn an_override_replaces_need_and_brightness() {
+    let mut h = harness("override-level");
+    let spots = |h: &Harness| (h.lit("Kitchen/spot1"), h.lit("Kitchen/spot2"));
+    h.homekit("Kitchen/Spots", Change::On(true)).await;
+    h.engine
+        .execute(
+            adapt(&["Kitchen/Spots"], need_and_brightness(1.0, 90.0)),
+            Origin::Automation,
+        )
+        .await;
 
     h.homekit("Kitchen/Spots", Change::Brightness(40.0)).await;
     assert_eq!(
-        brightness(&h, "Kitchen/Spots"),
-        40.0,
-        "an override is the need itself"
+        spots(&h),
+        (Some(40.0), Some(20.0)),
+        "every stage on above 30"
     );
-    h.engine.execute(both(0.8), Origin::Automation).await;
+    assert_eq!(h.engine.state("Kitchen/Spots").brightness, 40.0);
+
+    let later = |kelvin| {
+        let values = AdaptValues {
+            kelvin: Some(kelvin),
+            ..need_and_brightness(0.2, 70.0)
+        };
+        adapt(&["Kitchen/Spots"], values)
+    };
+    h.engine.execute(later(2700.0), Origin::Automation).await;
     assert_eq!(
-        brightness(&h, "Kitchen/Spots"),
-        40.0,
-        "and adapt leaves it alone"
+        spots(&h),
+        (Some(40.0), Some(20.0)),
+        "adapt leaves the brightness alone"
+    );
+    assert_eq!(
+        h.engine.state("Kitchen/spot1").kelvin,
+        Some(2700.0),
+        "the colour temperature still follows adapt"
+    );
+
+    h.homekit("Kitchen/Spots", Change::Kelvin(3500.0)).await;
+    h.engine.execute(later(2400.0), Origin::Automation).await;
+    assert_eq!(
+        h.engine.state("Kitchen/spot1").kelvin,
+        Some(3500.0),
+        "until the user sets it too"
     );
 }
 
@@ -206,38 +266,43 @@ async fn staging_follows_overrides_and_adapt() {
     h.homekit("Bathroom/Light", Change::On(true)).await;
     assert_eq!(lights(&h), (Some(100.0), Some(100.0), Some(100.0)));
 
-    h.homekit("Bathroom/Light", Change::Brightness(20.0)).await;
+    h.homekit("Bathroom/Light", Change::Brightness(10.0)).await;
     assert_eq!(
         h.engine.state("Bathroom/Light").brightness,
-        20.0,
-        "HomeKit shows the need"
+        10.0,
+        "HomeKit shows the value set"
     );
     assert_eq!(
         lights(&h),
-        (None, Some(60.0), None),
-        "an override is staged too"
+        (None, Some(30.0), None),
+        "a low override takes only the first stage"
     );
 
     h.homekit("Bathroom/Light", Change::On(false)).await;
     h.homekit("Bathroom/Light", Change::On(true)).await;
     assert!(h.engine.is_auto("Bathroom/Light"));
-    let slowly = |value| {
+    let slowly = |need| {
         let values = AdaptValues {
             transition: Some(60.0),
-            ..need(value)
+            ..need_and_brightness(need, 80.0)
         };
         adapt(&["Bathroom/Light"], values)
     };
     h.engine.execute(slowly(0.5), Origin::Automation).await;
-    assert_eq!(lights(&h), (Some(50.0), Some(50.0), Some(50.0)));
+    assert_eq!(lights(&h), (Some(80.0), Some(80.0), Some(80.0)));
     h.engine.execute(slowly(0.26), Origin::Automation).await;
     assert_eq!(
         h.lit("Bathroom/a"),
-        Some(26.0),
-        "hysteresis keeps both stages above 75 per light"
+        Some(80.0),
+        "hysteresis keeps both stages while one would carry 78"
     );
     h.engine.execute(slowly(0.2), Origin::Automation).await;
-    assert_eq!(lights(&h), (None, Some(60.0), None));
+    assert_eq!(lights(&h), (None, Some(80.0), None));
+    let shown = h.engine.state("Bathroom/Light").brightness;
+    assert!(
+        (shown - 80.0 / 3.0).abs() < 1e-9,
+        "HomeKit shows the mean over all three lights: {shown}"
+    );
 }
 
 #[tokio::test]
@@ -245,20 +310,15 @@ async fn stage_changes_cross_fade() {
     let mut h = harness("cross-fade");
     h.homekit("Bathroom/Light", Change::Brightness(20.0)).await;
 
-    let command = LightCommand {
-        brightness: Some(50.0),
-        ..Default::default()
-    };
-    let staged = h.engine.stage("Bathroom/Light", command);
+    let staged = h.engine.stage("Bathroom/Light", value(50.0));
     let lights = staged.lights.expect("the group is staged");
     assert_eq!(lights.on.len(), 3, "the second stage comes on");
     assert_eq!(staged.command.transition, Some(MIN_STAGE_TRANSITION));
     assert_eq!(staged.command.on, Some(true));
 
-    let command = LightCommand {
-        brightness: Some(45.0),
+    let command = EntityCommand {
         transition: Some(60.0),
-        ..Default::default()
+        ..value(45.0)
     };
     let staged = h.engine.stage("Bathroom/Light", command);
     let lights = staged.lights.expect("the group is staged");
@@ -269,7 +329,19 @@ async fn stage_changes_cross_fade() {
         "longer transitions are kept"
     );
 
-    let off = h.engine.stage("Bathroom/Light", LightCommand::off());
+    let warmer = EntityCommand {
+        kelvin: Some(2700.0),
+        ..Default::default()
+    };
+    let staged = h.engine.stage("Bathroom/Light", warmer);
+    let lights = staged.lights.expect("the group is staged");
+    assert_eq!(
+        (lights.on.len(), lights.off.len(), staged.command.brightness),
+        (3, 0, None),
+        "a command without a level keeps the stages"
+    );
+
+    let off = h.engine.stage("Bathroom/Light", EntityCommand::off());
     assert!(off.lights.is_none());
     assert!(
         !h.engine.active_stages.contains_key("Bathroom/Light"),
@@ -282,17 +354,17 @@ async fn staging_blocks_pick_the_lights() {
     let mut h = harness("staging-block");
     h.homekit("Bathroom/Mirror", Change::On(true)).await;
 
-    let mirror = |value| adapt(&["Bathroom/Mirror"], need(value));
+    let mirror = |need| adapt(&["Bathroom/Mirror"], need_and_brightness(need, 60.0));
     h.engine.execute(mirror(0.3), Origin::Automation).await;
     assert_eq!(
         (h.lit("Bathroom/a"), h.lit("Bathroom/b")),
         (Some(60.0), None),
-        "one of two lights carries 0.3 · 2"
+        "the block gets the need"
     );
     h.engine.execute(mirror(0.8), Origin::Automation).await;
     assert_eq!(
         (h.lit("Bathroom/a"), h.lit("Bathroom/b")),
-        (Some(80.0), Some(80.0))
+        (Some(60.0), Some(60.0))
     );
     assert_eq!(
         h.engine.active_stages["Bathroom/Mirror"],
@@ -388,15 +460,19 @@ async fn light_switched_on_outside_knut_gets_auto_values() {
         },
     };
     let values = AdaptValues {
-        need: Some(0.4),
+        brightness: Some(40.0),
         kelvin: Some(2400.0),
         transition: Some(60.0),
+        ..Default::default()
     };
     h.engine
         .execute(adapt(&["Hallway/Light"], values), Origin::Automation)
         .await;
     h.engine
-        .execute(adapt(&["Kitchen/Spots"], need(0.6)), Origin::Automation)
+        .execute(
+            adapt(&["Kitchen/Spots"], brightness(60.0)),
+            Origin::Automation,
+        )
         .await;
 
     h.engine.handle_adapter_event(switched_on("0x10")).await;
@@ -411,7 +487,7 @@ async fn light_switched_on_outside_knut_gets_auto_values() {
     assert_eq!(
         h.lit("Kitchen/spot2"),
         Some(30.0),
-        "the group's value through the member's mapping"
+        "the group's brightness through the member's mapping"
     );
     assert_eq!(h.lit("Kitchen/spot1"), None, "other members stay off");
 
@@ -457,13 +533,19 @@ async fn a_light_back_from_a_wall_switch_gets_auto_values() {
         },
     };
     h.engine
-        .execute(adapt(&["Hallway/Light"], need(0.4)), Origin::Automation)
+        .execute(
+            adapt(&["Hallway/Light"], brightness(40.0)),
+            Origin::Automation,
+        )
         .await;
     h.homekit("Hallway/Light", Change::On(true)).await;
 
     h.engine.handle_adapter_event(unavailable).await;
     h.engine
-        .execute(adapt(&["Hallway/Light"], need(0.7)), Origin::Automation)
+        .execute(
+            adapt(&["Hallway/Light"], brightness(70.0)),
+            Origin::Automation,
+        )
         .await;
     let hallway = h.engine.state("Hallway/Light");
     assert!(!hallway.available);

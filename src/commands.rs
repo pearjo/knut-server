@@ -9,7 +9,7 @@ use std::time::Duration;
 use anyhow::{anyhow, bail, Context, Result};
 use tokio::sync::mpsc;
 
-use crate::adapter::{self, Adapter, Adapters};
+use crate::adapter::{self, Adapter, Adapters, LightCommand};
 use crate::model::{self, AdapterConfig, Model, Staging};
 use crate::script::{self, Script};
 use crate::{control, engine, homekit, store};
@@ -103,9 +103,14 @@ pub async fn set(config: &Path, state_dir: &Path, entity: &str, values: &[String
     }
 
     let command = control::parse_values(values)?;
-    let staged = match (model.groups.get(entity), command.brightness) {
-        (Some(group), Some(brightness)) => staged_for_set(&mut script, group, brightness)?,
+    let group = model.groups.get(entity);
+    let staged = match (group, command.brightness) {
+        (Some(group), Some(value)) => staged_for_set(&mut script, group, value)?,
         _ => None,
+    };
+    let command = match group {
+        Some(group) => spread_over_staged(command, group, staged.as_ref()),
+        None => command,
     };
     let commands = control::commands_for(&model, entity, &command, staged.as_ref());
 
@@ -132,28 +137,46 @@ async fn wait_for_mqtt_publishes(adapters: &Adapters, commands: &[control::Devic
     }
 }
 
-/// The lights a staged `group` switches on and off for `brightness`, for a
-/// one-off `knut set`: no hysteresis, and every light not picked goes off.
-/// `None` for groups without staging.
+/// The lights a staged `group` switches on and off for the group `value`,
+/// as a value set in HomeKit, for a one-off `knut set`: no hysteresis, and
+/// every light not picked goes off. `None` for groups without staging.
 fn staged_for_set(
     script: &mut Script,
     group: &model::Group,
-    brightness: f64,
+    value: f64,
 ) -> Result<Option<control::StagedLights>> {
     let Some(staging) = &group.staging else {
         return Ok(None);
     };
     let staged = match staging {
         Staging::Stages(stages) => {
-            let count = control::stage_count(stages, brightness, None);
+            let count = control::stage_count(stages, value, None, control::VALUE_THRESHOLDS);
             control::staged_lights(stages, count, None)
         }
         Staging::Custom { proc_id, line } => {
-            let need = brightness / 100.0;
+            let need = value / 100.0;
             run_staging_block(script, group, *proc_id, line, need)?
         }
     };
     Ok(Some(staged))
+}
+
+/// `command` with the group value turned into the brightness of each light
+/// that `staged` switches on.
+fn spread_over_staged(
+    command: LightCommand,
+    group: &model::Group,
+    staged: Option<&control::StagedLights>,
+) -> LightCommand {
+    let members = group.members.len();
+    let lit = staged.map_or(members, |staged| staged.on.len());
+    let brightness = command
+        .brightness
+        .map(|value| control::spread(value, members, lit));
+    LightCommand {
+        brightness,
+        ..command
+    }
 }
 
 /// Asks the group's `staging` block, defined at `line`, which lights carry

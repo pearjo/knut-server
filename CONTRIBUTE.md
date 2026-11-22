@@ -91,8 +91,10 @@ Use these words in code, comments, logs and docs, and only in this sense.
 |---------------------|----------------------------------------------------------------------------------------------------|
 | **Entity**          | Anything with a path that HomeKit or the DSL can control: a light or a group.                      |
 | **Path**            | `"Room/Entity"`, the one way to name an entity.                                                    |
-| **Need**            | How much artificial light a group should deliver, 0–1 in the DSL, 0–100 as a group value.          |
+| **Need**            | How much artificial light a group should deliver, 0–1. It picks the stages, it does not dim.       |
 | **Demand**          | The need before room daylight is subtracted, usually a curve over the day.                         |
+| **Brightness**      | 0–100: what each light that is on gets in auto, from its own curve, before its mapping.            |
+| **Value**           | 0–100: what HomeKit shows for a group, the mean brightness over all its lights; a user sets it.    |
 | **Daylight**        | How much light a room gets from the sun right now, 0–1.                                            |
 | **Stage**           | A set of lights in a group that is switched on together. **Staging** picks how many stages are on. |
 | **Mapping**         | A per-light function from the brightness it receives to the brightness it shows.                   |

@@ -144,7 +144,8 @@ daylight 0.4, facing: [:south, :west]
 ```
 
 How much daylight the room gets. Knut subtracts it from the need of the
-room's groups when it adapts them (see [`adapt`](#adapt)).
+room's groups when it adapts them (see [`adapt`](#adapt)), so fewer
+stages are on while the sun helps.
 
 | Argument | Value |
 |---|---|
@@ -204,9 +205,13 @@ lightbulb with brightness and colour temperature.
 
 The block is optional and takes `stages` or `staging`, and `map`.
 
-A group's value (0–100, what HomeKit shows as brightness) is its **need**:
-how much light the group should deliver. Knut spreads the need over the
-lights that are on.
+In auto mode two values drive a group (see [`adapt`](#adapt)): the
+**need** decides how many stages are on, and the **brightness** is what
+each light that is on gets. HomeKit shows the mean brightness over all
+lights of the group. When you dim a group in HomeKit, that value takes
+over: low values light only the first stage, dimmed; further up the
+next stages join, and from 60 % every stage is on and only the brightness
+rises.
 
 ### `stages`
 
@@ -217,7 +222,7 @@ stages [:spot2], [:spot1, :spot3]   # middle one first, then both outer ones
 Switches on only as many lights as the need requires. Each argument is one
 stage, a list of lights; every light of the group is in exactly one stage.
 At low need only the first stage is on; as the need rises, the next stages
-join and the lights cross-fade.
+join and fade in. At least the first stage stays on while the group is on.
 
 ### `staging`
 
@@ -227,6 +232,7 @@ staging { |need, now| now.hour < 9 ? [:spot1, :spot2, :spot3] : [:spot2] }
 
 Picks the lights itself, for cases `stages` cannot express. The block gets
 the need (0 to 1) and the current time, and returns the lights to switch on.
+When you dim the group in HomeKit, it gets the value you set divided by 100.
 If it fails or returns no or unknown lights, Knut logs it and uses all
 lights. A group has either `stages` or `staging`, not both.
 
@@ -337,7 +343,8 @@ never change auto mode.
 
 ```ruby
 on "Sun", :sun do |sun, now|
-  adapt all_groups, need: demand.at(now), kelvin: warmth.at(now), transition: 60
+  adapt all_groups, need: demand.at(now), brightness: brightness.at(now),
+        kelvin: warmth.at(now), transition: 60
 end
 
 on "Sun", :sunset, offset: -30 do |sun, now|
@@ -419,22 +426,26 @@ target in auto mode comes on with the values `adapt` last asked for.
 ### `adapt`
 
 ```ruby
-adapt all_groups, "Living Room/Light", need: demand.at(now), kelvin: warmth.at(now), transition: 60
+adapt all_groups, "Living Room/Light", need: demand.at(now),
+      brightness: brightness.at(now), kelvin: warmth.at(now), transition: 60
 ```
 
-Moves targets that are in auto mode towards a need and colour temperature.
-Targets that are off only remember the values for when they come on,
-also when a light is switched on outside Knut, e.g. at the wall or in the
-Hue app. Targets the user has overridden are left alone.
+Moves targets that are in auto mode towards a need, a brightness and a
+colour temperature. Targets that are off only remember the values for
+when they come on, also when a light is switched on outside Knut, e.g. at
+the wall or in the Hue app. Targets the user has overridden are left
+alone.
 
 | Option | Value |
 |---|---|
-| `need:` | 0 to 1: how much artificial light is wanted. Knut subtracts the room's [daylight](#daylight) and keeps at least a comfort minimum while on. |
+| `need:` | 0 to 1: how much artificial light is wanted. Knut subtracts the room's [daylight](#daylight); what is left decides how many [stages](#stages) of a group are on. Without it every stage is on. |
+| `brightness:` | 0 to 100: what each light that is on gets, before its [mapping](#map). Never below a comfort minimum of 5. Without it, 100. |
 | `kelvin:` | Colour temperature in kelvin. |
 | `transition:` | Seconds to fade. |
 
-Needs `need:`, `kelvin:` or both. `adapt` takes `need:` instead of
-`brightness:`.
+Needs at least one of `need:`, `brightness:` and `kelvin:`. A target that
+is a single light, not a group, takes only `brightness:` and `kelvin:`;
+the need and daylight have no effect on it.
 
 ### `activate`
 

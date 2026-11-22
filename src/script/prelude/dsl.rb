@@ -210,18 +210,24 @@ module Knut
     end
 
     # Moves entities that are in auto mode toward a need (0 to 1, reduced by
-    # the room's daylight) and colour temperature. Entities that are off
-    # only remember the values for when they come on.
+    # the room's daylight), a brightness (0 to 100) and a colour
+    # temperature. The need decides how many stages of a group are on; each
+    # light that is on gets the brightness. Entities that are off only
+    # remember the values for when they come on.
     #
-    #   adapt all_groups, need: demand.at(now), kelvin: warmth.at(now), transition: 60
-    def adapt(*targets, need: nil, kelvin: nil, transition: nil, brightness: nil)
-      raise ConfigError, "adapt takes need: (0–1) instead of brightness:" unless brightness.nil?
-      raise ConfigError, "adapt needs need:, kelvin: or both" if need.nil? && kelvin.nil?
+    #   adapt all_groups, need: demand.at(now), brightness: brightness.at(now),
+    #         kelvin: warmth.at(now), transition: 60
+    def adapt(*targets, need: nil, brightness: nil, kelvin: nil, transition: nil)
+      if need.nil? && brightness.nil? && kelvin.nil?
+        raise ConfigError, "adapt needs at least one of need:, brightness:, kelvin:"
+      end
       need = Internal.number!(need, "need:") unless need.nil?
+      brightness = Internal.number!(brightness, "brightness:") unless brightness.nil?
       Internal.record(
         op: "adapt",
         targets: Internal.paths(targets),
         need: need,
+        brightness: brightness,
         kelvin: kelvin,
         transition: transition
       )

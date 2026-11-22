@@ -34,28 +34,48 @@ adapters, so a Matter front end could later run alongside it.
 
 ## From demand to light
 
-A group's value (0–100, what HomeKit shows as brightness) is its **need**: how much
-artificial light the group should deliver. Each tick, per group:
+In auto, two values drive a group, each from its own curve: the **need** says how
+much artificial light is wanted and decides how many stages are on; the
+**brightness** is what each light that is on gets. Each tick, per group:
 
 ```
-need ──► staging ──► per-light brightness ──► brightness mapping ──► device
-         (which lights)  (need spread over       (per-light curve,
-                          the lights that are on)  e.g. dim accent)
+need ──────► staging ─────┐
+(demand −    (which        ├──► brightness mapping ──► device
+ daylight)    lights)      │    (per-light curve,
+brightness ───────────────┘     e.g. dim accent)
 ```
 
 1. **Need**
-   - In the DSL, need and room daylight are 0–1; the group value is need × 100.
-   - In auto: `need = demand(now) − room daylight(sun)`, never below a comfort
-     minimum of 5 (on the 0–100 scale) while the group is on.
-   - Manual override: the value set in HomeKit *is* the need. Room daylight is not
-     subtracted.
-2. **Staging** decides which lights are on, based on need only. A high need uses
-   more stages than a low one — also under manual override.
-3. **Distribution**: with `n` lights in the group and `k` of them on, each light
-   gets `need · n / k`, capped at 100. All stages on ⇒ each light gets `need`.
+   - In the DSL, need and room daylight are 0–1.
+   - In auto: `need = demand(now) − room daylight`, at least 0.
+   - The need only picks the stages; it does not dim the lights. When daylight
+     covers the demand, a group that is on keeps its first stage.
+2. **Brightness** comes from its own curve (`brightness:` in `adapt`, 0–100), e.g.
+   full during the day and dimming from about 3 h before bed. It never goes below a
+   comfort minimum of 5 while the group is on; without `brightness:` it is 100.
+3. **Staging** decides which lights are on (see below).
 4. **Brightness mapping** is applied per light to the brightness it receives after
    staging. A spot mapped to be dimmer stays dimmer whenever staging turns it on.
    Result clamped to 1–100; a mapping never switches a light on or off.
+
+A single exposed light counts as a group of one stage: it takes the brightness, and
+need and daylight have no effect on it.
+
+### What HomeKit shows, and manual override
+
+- HomeKit shows a group's **value** (0–100): the mean brightness over all its
+  lights, i.e. brightness × (lights on ÷ lights in the group).
+- **Manual override** (dimming in HomeKit, a scene's `brightness:`, `knut set`) is
+  hard: the value set replaces need and brightness. Room daylight is not
+  subtracted. A colour temperature not set with it keeps following the auto curve
+  until it is overridden too.
+- The value covers the whole range of the group. Its stages are chosen as with a
+  need, but with lower thresholds (60 / 45 instead of 95 / 75): low values light
+  only the first stage, dimmed; while dimming up, the next stages join one after
+  the other with cross-fades; from 60 every stage is on, and above that only the
+  brightness rises, up to 100. With `n` lights and `k` of them on, each gets
+  `value · n / k` — the inverse of what HomeKit shows, so moving the slider starts
+  where it is.
 
 ### Staging
 
@@ -66,14 +86,21 @@ end
 ```
 
 - Every light of the group is in exactly one stage.
-- Knut turns on the fewest leading stages whose lights can carry the need.
+- Knut turns on the fewest leading stages whose lights could carry the need at
+  full brightness, measured as `need × 100 · n / k` for `k` of `n` lights. At least
+  the first stage is on while the group is on.
 - Hysteresis: add the next stage when the active lights would exceed 95 %,
   drop it again only once the smaller set would stay below 75 %, so lights don't
-  flicker at the threshold. The state is kept in memory, not persisted; after a
-  restart staging starts without it.
-- A newly added stage fades in while the others dim; total output stays constant.
-  Stage changes take at least 1 s, also for HomeKit changes without a transition.
-- Custom logic when `stages` isn't enough (`need` is 0–1; no hysteresis):
+  flicker at the threshold. A value set by the user uses 60 % and 45 % (see above).
+  The state is kept in memory, not persisted; after a restart staging starts
+  without it.
+- A newly added stage fades in. In auto the lights already on keep their
+  brightness; under a manual value they dim while it fades in, so total output
+  stays constant. Stage changes take at least 1 s, also for HomeKit changes
+  without a transition. A command that only changes colour temperature keeps the
+  stages.
+- Custom logic when `stages` isn't enough (`need` is 0–1, a manual value counts
+  as value ÷ 100; no hysteresis):
 
   ```ruby
   staging { |need, now| now.hour < 9 ? [:spot1, :spot2, :spot3] : [:spot2] }
@@ -134,6 +161,12 @@ demand = curve(
   [:bed - 3.h,   0.6],
   [:bed - 1.h,   0.25])
 
+brightness = curve(
+  [:wake,        100],
+  [:bed - 3.h,   100],
+  [:bed - 1.h,    35],
+  [:bed + 1.h,    35])
+
 warmth = curve(
   [:bed + 1.h,   2200],
   [:wake,        2200],
@@ -143,8 +176,8 @@ warmth = curve(
   [:bed - 1.h,   2200])   # very warm for the late evening
 ```
 
-Demand and warmth are driven by the clock (anchored on wake/bed); daylight is driven
-by the sun.
+Demand, brightness and warmth are driven by the clock (anchored on wake/bed);
+daylight is driven by the sun.
 
 ### Background (research)
 
@@ -153,8 +186,8 @@ by the sun.
 - Intensity matters more than color temperature for melatonin (Souman et al. 2018);
   warm *and* dim in the evening is the effective lever.
 - The Kruithof curve has no empirical support (Fotios 2017); the only robust comfort
-  finding is to avoid very low light levels. Warmth and need are therefore
-  independent curves.
+  finding is to avoid very low light levels. Warmth, need and brightness are
+  therefore independent curves.
 
 ## Room daylight
 
@@ -198,8 +231,8 @@ end
   - turning it **off** takes every entity out of auto (lights stay where they are).
 - **Scenes with `auto: true`** set a starting point; from the next sun event the sun
   handler takes over and blends from there with a transition.
-- Overridden groups still use staging and brightness mapping; only the need comes
-  from the user instead of the curves.
+- Overridden groups still use staging and brightness mapping; the value the user
+  set replaces need and brightness (see "What HomeKit shows, and manual override").
 - `adapt` only adjusts groups that are on and in auto; it never switches a group on.
   For an entity that is off, it remembers the values, and the entity comes on with
   them.
@@ -228,13 +261,16 @@ end
 
 ```ruby
 on "Sun", :sun do |sun, now|
-  adapt all_groups, need: demand.at(now), kelvin: warmth.at(now), transition: 60
+  adapt all_groups, need: demand.at(now), brightness: brightness.at(now),
+        kelvin: warmth.at(now), transition: 60
 end
 ```
 
 `adapt` subtracts each group's room daylight from `need` itself. It takes groups
-and individually exposed lights (a light counts as a group of one in its room),
-and `need:`, `kelvin:` or both; `brightness:` is rejected in favour of `need:`.
+and individually exposed lights (a light counts as a group of one stage in its
+room), and at least one of `need:`, `brightness:` and `kelvin:`. Without `need:`
+every stage is on; without `brightness:` the lights that are on get 100. It sends
+something only when the values change, so lights don't flicker every minute.
 
 ## Other DSL
 
@@ -278,6 +314,7 @@ Each step runs on its own.
 9. NixOS module (mDNS must cross VLANs for HomeKit).
 10. Schedule per weekday, keyframe curves, room daylight, need-based `adapt`.
 11. Staging (`stages`, custom `staging` block, hysteresis, cross-fade).
+12. Need picks stages, brightness curve lights them.
 
 ## Code style
 

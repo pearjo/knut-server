@@ -3,8 +3,7 @@
 
 use std::collections::VecDeque;
 
-use super::{Engine, EntityState, Origin, COMFORT_MINIMUM, MAX_SCENE_DEPTH};
-use crate::adapter::LightCommand;
+use super::{AutoTarget, Engine, EntityCommand, Level, Origin, COMFORT_MINIMUM, MAX_SCENE_DEPTH};
 use crate::script::{self, Action, AdaptValues, BlockArgs, SetValues};
 
 /// An action waiting to run, with who asked for it and how deeply nested
@@ -117,35 +116,41 @@ impl Engine {
             return;
         }
         if on == Some(false) {
-            let off = LightCommand {
+            let off = EntityCommand {
                 transition,
-                ..LightCommand::off()
+                ..EntityCommand::off()
             };
             self.apply(path, off).await;
             return;
         }
         let sets_values = brightness.is_some() || kelvin.is_some();
         let was_on = self.state(path).on;
-        if let Some(auto) = auto_after_set(origin, sets_values, was_on) {
-            self.set_auto(path, auto);
+        match auto_after_set(origin, sets_values, was_on) {
+            Some(true) => self.set_auto(path, true),
+            Some(false) => self.override_level(path, kelvin.is_some()),
+            None => {}
         }
-        let mut command = LightCommand {
+        let mut command = EntityCommand {
             on: Some(true),
-            brightness,
+            level: brightness.map(Level::Value),
             kelvin,
             transition,
         };
         if !was_on {
             let auto = self.auto_values(path);
-            command.brightness = command.brightness.or(auto.brightness);
+            command.level = command.level.or(auto.level);
             command.kelvin = command.kelvin.or(auto.kelvin);
         }
         self.apply(path, command).await;
     }
 
+    /// Remembers what `values` ask of `path` and moves it there if it is on
+    /// and in auto. Only a change sends anything, so the lights do not
+    /// flicker every minute.
     async fn adapt(&mut self, path: &str, values: &AdaptValues) {
         let AdaptValues {
             need,
+            brightness,
             kelvin,
             transition,
         } = *values;
@@ -154,31 +159,61 @@ impl Engine {
             return;
         }
         if !self.is_auto(path) {
+            if self.kelvin_follows_auto.contains(path) {
+                self.adapt_kelvin(path, kelvin, transition).await;
+            }
             return;
         }
-        let brightness = need.map(|need| self.value_for_need(path, need));
-        let target = self.auto_targets.entry(path.to_string()).or_default();
-        target.brightness = brightness.or(target.brightness);
-        target.kelvin = kelvin.or(target.kelvin);
 
-        let state = self.state(path);
-        if !state.on || already_at(&state, brightness, kelvin) {
+        let need = need.map(|need| self.need_after_daylight(path, need));
+        let brightness = brightness.map(|brightness| brightness.clamp(COMFORT_MINIMUM, 100.0));
+        let previous = self.auto_targets.get(path).copied().unwrap_or_default();
+        let target = AutoTarget {
+            need: need.or(previous.need),
+            brightness: brightness.or(previous.brightness),
+            kelvin: kelvin.or(previous.kelvin),
+        };
+        self.auto_targets.insert(path.to_string(), target);
+
+        let unchanged = target.is_close_to(&previous);
+        if !self.state(path).on || unchanged {
             return;
         }
-        let command = LightCommand {
+        let command = EntityCommand {
             on: None,
-            brightness,
-            kelvin,
+            level: target.level(),
+            kelvin: target.kelvin,
             transition,
         };
         self.apply(path, command).await;
     }
 
-    /// The value (0–100) for `need` (0–1) after subtracting the daylight of
-    /// the entity's room.
-    fn value_for_need(&self, path: &str, need: f64) -> f64 {
+    /// For an entity whose brightness the user overrode: only the colour
+    /// temperature follows `adapt`.
+    async fn adapt_kelvin(&mut self, path: &str, kelvin: Option<f64>, transition: Option<f64>) {
+        let Some(kelvin) = kelvin else {
+            return;
+        };
+        let target = self.auto_targets.entry(path.to_string()).or_default();
+        let unchanged = target
+            .kelvin
+            .is_some_and(|previous| (previous - kelvin).abs() < 10.0);
+        target.kelvin = Some(kelvin);
+        if !self.state(path).on || unchanged {
+            return;
+        }
+        let command = EntityCommand {
+            kelvin: Some(kelvin),
+            transition,
+            ..Default::default()
+        };
+        self.apply(path, command).await;
+    }
+
+    /// `need` (0–1) minus the daylight in the entity's room, at least 0.
+    fn need_after_daylight(&self, path: &str, need: f64) -> f64 {
         let daylight = self.room_daylight(path);
-        (100.0 * (need - daylight)).clamp(COMFORT_MINIMUM, 100.0)
+        (need - daylight).clamp(0.0, 1.0)
     }
 
     /// Daylight (0–1) in the room of the entity at `path`; 0 for a room
@@ -194,19 +229,6 @@ impl Engine {
             _ => 0.0,
         }
     }
-}
-
-/// Whether `state` is close enough to the asked-for values that sending
-/// them would only make the light flicker.
-fn already_at(state: &EntityState, brightness: Option<f64>, kelvin: Option<f64>) -> bool {
-    let same_brightness =
-        brightness.is_none_or(|brightness| (brightness - state.brightness).abs() < 0.5);
-    let same_kelvin = kelvin.is_none_or(|kelvin| {
-        state
-            .kelvin
-            .is_some_and(|current| (kelvin - current).abs() < 10.0)
-    });
-    same_brightness && same_kelvin
 }
 
 /// Whether a `set` puts its target into auto (`Some(true)`), takes it out

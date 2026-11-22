@@ -3,7 +3,7 @@
 use chrono::Local;
 use serde_json::Value;
 
-use super::{Change, Engine, Input, AUTO_RESUME_TRANSITION};
+use super::{Change, Engine, EntityCommand, Input, Level, AUTO_RESUME_TRANSITION};
 use crate::adapter::{AdapterEvent, LightCommand, LightReport};
 use crate::control;
 use crate::model::DeviceRef;
@@ -31,7 +31,7 @@ impl Engine {
             }
             let command = self.auto_values(&path);
             if command.sets_level() {
-                let command = LightCommand {
+                let command = EntityCommand {
                     transition: Some(AUTO_RESUME_TRANSITION),
                     ..command
                 };
@@ -58,26 +58,28 @@ impl Engine {
             Change::On(true) if !was_on => {
                 // Switching on is not an override; off-and-on again resumes auto.
                 self.set_auto(path, true);
-                let mut command = self.auto_values(path);
-                command.on = Some(true);
+                let command = EntityCommand {
+                    on: Some(true),
+                    ..self.auto_values(path)
+                };
                 self.apply(path, command).await;
             }
             Change::On(true) => {}
-            Change::On(false) => self.apply(path, LightCommand::off()).await,
-            Change::Brightness(brightness) if brightness <= 0.0 => {
-                self.apply(path, LightCommand::off()).await
+            Change::On(false) => self.apply(path, EntityCommand::off()).await,
+            Change::Brightness(value) if value <= 0.0 => {
+                self.apply(path, EntityCommand::off()).await
             }
-            Change::Brightness(brightness) => {
-                self.set_auto(path, false);
-                let command = LightCommand {
+            Change::Brightness(value) => {
+                self.override_level(path, false);
+                let command = EntityCommand {
                     on: Some(true),
-                    brightness: Some(brightness),
+                    level: Some(Level::Value(value)),
                     ..Default::default()
                 };
                 self.apply(path, command).await;
             }
             Change::Kelvin(kelvin) => {
-                self.set_auto(path, false);
+                self.override_level(path, true);
                 self.change_kelvin(path, kelvin, was_on).await;
             }
         }
@@ -87,7 +89,7 @@ impl Engine {
     /// on; HomeKit lets the user pick it without switching on.
     async fn change_kelvin(&mut self, path: &str, kelvin: f64, was_on: bool) {
         if was_on {
-            let command = LightCommand {
+            let command = EntityCommand {
                 kelvin: Some(kelvin),
                 ..Default::default()
             };
@@ -166,18 +168,28 @@ impl Engine {
         }
     }
 
-    /// What `light` gets from its first group in auto that has auto values.
-    fn auto_values_through_group(&self, light: &str) -> Option<LightCommand> {
+    /// What `light` gets from its first group in auto that has auto values:
+    /// the brightness each light that is on gets, through its mapping.
+    fn auto_values_through_group(&self, light: &str) -> Option<EntityCommand> {
         let groups = self.groups_of_light.get(light)?;
-        let (group, command) = groups
+        let (group, auto) = groups
             .iter()
             .filter(|group| self.is_auto(group))
             .map(|group| (group, self.auto_values(group)))
             .find(|(_, command)| command.sets_level())?;
 
-        let members = control::commands_for(&self.model, group, &command, None);
+        let group_command = LightCommand {
+            brightness: auto.level.map(Level::brightness),
+            kelvin: auto.kelvin,
+            ..Default::default()
+        };
+        let members = control::commands_for(&self.model, group, &group_command, None);
         let member = members.into_iter().find(|member| member.path == light)?;
-        Some(member.command)
+        Some(EntityCommand {
+            level: member.command.brightness.map(Level::Value),
+            kelvin: member.command.kelvin,
+            ..Default::default()
+        })
     }
 
     /// Runs the triggers listening for `event` from a sensor or light.

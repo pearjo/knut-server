@@ -3,8 +3,7 @@
 
 use serde_json::{json, Value};
 
-use super::{Engine, EntityState, Update};
-use crate::adapter::LightCommand;
+use super::{Engine, EntityCommand, EntityState, Update};
 
 impl Engine {
     pub(super) fn state(&self, path: &str) -> EntityState {
@@ -53,21 +52,41 @@ impl Engine {
         self.store.state.auto.get(path).copied().unwrap_or(true)
     }
 
-    pub(super) fn auto_values(&self, path: &str) -> LightCommand {
+    /// What the last `adapt` asked of `path`; nothing while it is overridden.
+    pub(super) fn auto_values(&self, path: &str) -> EntityCommand {
         if !self.is_auto(path) {
-            return LightCommand::default();
+            return EntityCommand::default();
         }
-        let target = self.auto_targets.get(path).cloned().unwrap_or_default();
-        LightCommand {
-            brightness: target.brightness,
+        let target = self.auto_targets.get(path).copied().unwrap_or_default();
+        EntityCommand {
+            level: target.level(),
             kelvin: target.kelvin,
             ..Default::default()
         }
     }
 
+    /// Takes `path` out of auto because the user set its brightness, its
+    /// colour temperature (`sets_kelvin`) or both. A colour temperature the
+    /// user did not set keeps following `adapt`, unless it was overridden
+    /// before.
+    pub(super) fn override_level(&mut self, path: &str, sets_kelvin: bool) {
+        if !self.exposed.contains(path) {
+            return;
+        }
+        if sets_kelvin {
+            self.kelvin_follows_auto.remove(path);
+        } else if self.is_auto(path) {
+            self.kelvin_follows_auto.insert(path.to_string());
+        }
+        self.set_auto(path, false);
+    }
+
     pub(super) fn set_auto(&mut self, path: &str, auto: bool) {
         if !self.exposed.contains(path) {
             return;
+        }
+        if auto {
+            self.kelvin_follows_auto.remove(path);
         }
         let was_all_auto = self.all_auto();
         let previous = self.store.state.auto.insert(path.to_string(), auto);

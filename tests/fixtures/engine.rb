@@ -1,5 +1,6 @@
-# The home the engine tests run against: a mapped group with daylight, a
-# hallway with a motion trigger, and a bathroom with staged groups.
+# The home the engine tests run against: a staged, mapped group with
+# daylight, a hallway with a motion trigger, and a bathroom with staged
+# groups.
 
 zigbee "z2m", mqtt: "mqtt://localhost"
 
@@ -10,6 +11,7 @@ room "Kitchen" do
   light "spot2", zigbee: "0x02"
 
   group "Spots", lights: [:spot1, :spot2] do
+    stages [:spot2], [:spot1]
     map :spot2, brightness: ->(x) { x / 2 }
   end
 end

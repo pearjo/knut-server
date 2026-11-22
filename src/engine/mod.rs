@@ -21,6 +21,7 @@ use chrono::{DateTime, Local, Timelike};
 use tokio::sync::mpsc;
 
 use crate::adapter::{AdapterEvent, Adapters, LightCommand, LightReport};
+use crate::control;
 use crate::model::Model;
 use crate::script::Script;
 use crate::store::Store;
@@ -30,8 +31,8 @@ use crate::sun;
 const AUTO_RESUME_TRANSITION: f64 = 2.0;
 /// Scenes may activate scenes; this stops accidental loops.
 const MAX_SCENE_DEPTH: usize = 4;
-/// `adapt` never dims an entity below this value (0–100) while it is on:
-/// very low light levels are the one robust discomfort finding.
+/// `adapt` never dims the lights that are on below this brightness
+/// (0–100): very low light levels are the one robust discomfort finding.
 const COMFORT_MINIMUM: f64 = 5.0;
 /// Seconds a stage change takes at least, so stages cross-fade rather than
 /// switch even for commands without a transition.
@@ -136,12 +137,106 @@ enum ActiveStaging {
     Lights(Vec<String>),
 }
 
+/// How bright an entity should be. See DESIGN.md, "From demand to light".
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Level {
+    /// A brightness (0–100) as HomeKit shows it. For a group it is the
+    /// value the user set: it picks the stages, and the lights that are on
+    /// share it. For a light it is its brightness.
+    Value(f64),
+    /// What `adapt` asks for: the `need` (0–1, room daylight already
+    /// subtracted) picks the stages, and each light that is on gets
+    /// `brightness` (1–100). A light on its own only takes `brightness`.
+    Auto { need: f64, brightness: f64 },
+}
+
+impl Level {
+    /// The brightness of each light while every light of the entity is on.
+    fn brightness(self) -> f64 {
+        match self {
+            Level::Value(value) => value,
+            Level::Auto { brightness, .. } => brightness,
+        }
+    }
+
+    /// What each light that is on gets, with `lit` of `members` lights on.
+    fn per_light(self, members: usize, lit: usize) -> f64 {
+        match self {
+            Level::Value(value) => control::spread(value, members, lit),
+            Level::Auto { brightness, .. } => brightness,
+        }
+    }
+
+    /// What the entity shows in HomeKit, with `lit` of `members` lights on.
+    fn shown(self, members: usize, lit: usize) -> f64 {
+        match self {
+            Level::Value(value) => value,
+            Level::Auto { brightness, .. } => control::group_value(brightness, members, lit),
+        }
+    }
+}
+
+/// A command for a light or group, before staging turns it into commands
+/// for the lights behind it.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct EntityCommand {
+    on: Option<bool>,
+    /// `None` leaves brightness and stages as they are.
+    level: Option<Level>,
+    kelvin: Option<f64>,
+    /// Seconds.
+    transition: Option<f64>,
+}
+
+impl EntityCommand {
+    fn off() -> Self {
+        Self {
+            on: Some(false),
+            ..Default::default()
+        }
+    }
+
+    /// Whether it sets brightness or colour temperature.
+    fn sets_level(&self) -> bool {
+        self.level.is_some() || self.kelvin.is_some()
+    }
+}
+
 /// The values the last `adapt` asked for, applied when an auto entity
 /// comes on.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 struct AutoTarget {
+    /// 0–1, room daylight already subtracted.
+    need: Option<f64>,
+    /// 1–100.
     brightness: Option<f64>,
     kelvin: Option<f64>,
+}
+
+impl AutoTarget {
+    /// The level the target asks for. Without a need every stage is on;
+    /// without a brightness the lights that are on get full brightness.
+    fn level(&self) -> Option<Level> {
+        if self.need.is_none() && self.brightness.is_none() {
+            return None;
+        }
+        Some(Level::Auto {
+            need: self.need.unwrap_or(1.0),
+            brightness: self.brightness.unwrap_or(100.0),
+        })
+    }
+
+    /// Whether moving from `other` to this target would only make the
+    /// lights flicker.
+    fn is_close_to(&self, other: &AutoTarget) -> bool {
+        let close = |a: Option<f64>, b: Option<f64>, tolerance: f64| match (a, b) {
+            (Some(a), Some(b)) => (a - b).abs() < tolerance,
+            (a, b) => a.is_none() && b.is_none(),
+        };
+        close(self.need, other.need, 0.005)
+            && close(self.brightness, other.brightness, 0.5)
+            && close(self.kelvin, other.kelvin, 10.0)
+    }
 }
 
 /// Owns the state of every light and group and decides what they do, from
@@ -162,6 +257,10 @@ pub(crate) struct Engine {
     sun: Option<sun::SunPosition>,
     /// Per staged group that is on.
     active_stages: HashMap<String, ActiveStaging>,
+    /// Overridden entities whose colour temperature still follows `adapt`:
+    /// the user set only their brightness. Not persisted; after a restart
+    /// an overridden entity keeps its colour temperature too.
+    kelvin_follows_auto: HashSet<String>,
 }
 
 impl Engine {
@@ -196,6 +295,7 @@ impl Engine {
             store_dirty: true,
             sun: None,
             active_stages: HashMap::new(),
+            kelvin_follows_auto: HashSet::new(),
         }
     }
 
