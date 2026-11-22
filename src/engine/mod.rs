@@ -18,7 +18,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use chrono::{DateTime, Local, Timelike};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 use crate::adapter::{AdapterEvent, Adapters, LightCommand, LightReport};
 use crate::control;
@@ -261,6 +261,9 @@ pub(crate) struct Engine {
     /// the user set only their brightness. Not persisted; after a restart
     /// an overridden entity keeps its colour temperature too.
     kelvin_follows_auto: HashSet<String>,
+    /// The weather factor (0–1) room daylight is scaled by; `None` without
+    /// a `weather` source, which counts as a clear sky.
+    weather: Option<watch::Receiver<f64>>,
 }
 
 impl Engine {
@@ -296,7 +299,24 @@ impl Engine {
             sun: None,
             active_stages: HashMap::new(),
             kelvin_follows_auto: HashSet::new(),
+            weather: None,
         }
+    }
+
+    /// The engine, with room daylight scaled by the weather factor (0–1)
+    /// that `weather` carries. See [`crate::weather`].
+    pub(crate) fn with_weather(self, weather: watch::Receiver<f64>) -> Self {
+        Self {
+            weather: Some(weather),
+            ..self
+        }
+    }
+
+    /// The current weather factor, 0–1; 1 without a weather source.
+    fn weather_factor(&self) -> f64 {
+        self.weather
+            .as_ref()
+            .map_or(1.0, |weather| *weather.borrow())
     }
 
     /// Whether every exposed entity is in auto, as the Auto switch shows.

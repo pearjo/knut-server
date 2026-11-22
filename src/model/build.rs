@@ -8,7 +8,7 @@ use serde::Deserialize;
 use super::{
     entity_name, entity_path, AdapterConfig, AdapterKind, BrightnessMapping, Daylight, DeviceRef,
     Group, GroupMember, HomeKitConfig, Light, Line, Location, Model, Room, Scene, ScheduleDay,
-    Sensor, Staging, SunEvent, Trigger, TriggerKind,
+    Sensor, Staging, SunEvent, Trigger, TriggerKind, WeatherSource,
 };
 
 /// Problems found while validating; each names its config line.
@@ -35,12 +35,19 @@ impl std::error::Error for ValidationErrors {}
 #[derive(Debug, Deserialize)]
 pub(crate) struct RawModel {
     location: Option<Location>,
+    weather: Option<RawWeather>,
     homekit: Option<HomeKitConfig>,
     schedule: Option<[ScheduleDay; 7]>,
     adapters: Vec<AdapterConfig>,
     rooms: Vec<RawRoom>,
     scenes: Vec<RawScene>,
     triggers: Vec<RawTrigger>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawWeather {
+    source: WeatherSource,
+    line: Line,
 }
 
 #[derive(Debug, Deserialize)]
@@ -135,6 +142,7 @@ impl RawModel {
         }
         builder.add_scenes(self.scenes);
         builder.add_triggers(self.triggers, self.location.is_some());
+        let weather = builder.weather(self.weather, self.location.is_some());
         let homekit = builder.homekit(self.homekit);
 
         if !builder.errors.is_empty() {
@@ -142,6 +150,7 @@ impl RawModel {
         }
         Ok(Model {
             location: self.location,
+            weather,
             homekit,
             schedule: self.schedule,
             rooms: builder.rooms,
@@ -504,6 +513,18 @@ impl<'a> ModelBuilder<'a> {
                 Err(message) => self.errors.push(format!("{}: {message}", trigger.line)),
             }
         }
+    }
+
+    /// The weather source; it needs the location to ask for.
+    fn weather(&mut self, raw: Option<RawWeather>, has_location: bool) -> Option<WeatherSource> {
+        let raw = raw?;
+        if !has_location {
+            self.errors.push(format!(
+                "{}: weather needs `location lat:, lon:` to know where to ask",
+                raw.line
+            ));
+        }
+        Some(raw.source)
     }
 
     /// The `homekit` settings, or the defaults when the config has none.

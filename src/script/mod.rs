@@ -428,6 +428,23 @@ mod tests {
         assert_eq!(*need, 1.0, "full demand at noon");
         assert_eq!(*brightness, 100.0, "full brightness at noon");
         assert!((3000.0..=4000.0).contains(kelvin), "{kelvin}");
+        assert_eq!(model.weather, Some(crate::model::WeatherSource::OpenMeteo));
+    }
+
+    #[test]
+    fn weather_needs_a_known_source_and_the_location() {
+        let unknown = load_error("weather :sky");
+        assert!(
+            unknown.starts_with("config.rb:1: weather takes :open_meteo, got :sky"),
+            "{unknown}"
+        );
+        let nowhere = load_error("weather :open_meteo");
+        assert!(
+            nowhere.contains("config.rb:1: weather needs `location lat:, lon:`"),
+            "{nowhere}"
+        );
+        let (_, model) = load("location lat: 52.0, lon: 10.0\nweather :open_meteo");
+        assert_eq!(model.weather, Some(crate::model::WeatherSource::OpenMeteo));
     }
 
     #[test]

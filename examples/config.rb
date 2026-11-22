@@ -1,6 +1,7 @@
 # Example Knut configuration. Validate with `knut check examples/config.rb`.
 
 location lat: 52.99, lon: 10.58
+weather :open_meteo   # scale room daylight by the clouds
 
 homekit name: "Knut"
 

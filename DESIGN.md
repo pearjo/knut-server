@@ -177,7 +177,7 @@ warmth = curve(
 ```
 
 Demand, brightness and warmth are driven by the clock (anchored on wake/bed);
-daylight is driven by the sun.
+daylight is driven by the sun and the weather.
 
 ### Background (research)
 
@@ -204,7 +204,8 @@ end
 - `daylight` (0–1): how much daylight the room gets overall (window area, shading).
 - `facing`: window orientation(s), one of the 8 compass points (`:north`,
   `:northeast`, … `:northwest`).
-- Room daylight = `min(1, daylight × (sky part + direct part))`:
+- Room daylight = clear-sky estimate × weather factor. The clear-sky estimate is
+  `min(1, daylight × (sky part + direct part))`:
   - **Sky part:** independent of orientation; eases in (cosine) with sun elevation
     from −6° to 30°.
   - **Direct part:** per window, only while the sun is above the horizon and in front
@@ -213,8 +214,31 @@ end
     sun straight in front of the window. It fades in over the first 5° of elevation
     instead of jumping in at sunrise.
 - Rooms without `daylight` get none subtracted.
-- Weather is not modelled. An illuminance sensor (e.g. IKEA VALLHORN) could replace
-  the estimate later.
+
+### Weather factor
+
+The clear-sky estimate overrates the light on winter and rainy days, so almost all
+of the demand would be subtracted. `weather :open_meteo` scales it:
+
+- Weather factor = global radiation ÷ the radiation a clear sky would give at that
+  sun elevation, clamped to 0–1.
+- Global radiation comes from Open-Meteo's `current` `shortwave_radiation` (DWD
+  ICON, mean of the last 15 minutes) for the `location`; no API key. It is a model
+  value, not a measurement: coarse for single clouds, good enough to tell a dull day
+  from a sunny one.
+- Clear-sky radiation is computed locally from the sun's elevation (Haurwitz model).
+  Below 5° elevation both are too small for a useful ratio, and the factor stays
+  where it is.
+- Fetched every 15 minutes and eased towards once a minute (time constant
+  10 minutes), so passing clouds don't make the lights pump. The first answer
+  counts at once.
+- If Open-Meteo cannot be reached, the last factor is kept for an hour, then 0.5;
+  each failure logs a warning. Until the first answer the factor is 0.5.
+- Without `weather` the factor is 1 (clear sky).
+- This is the one cloud service Knut talks to; it gets only the location, and only
+  when the config asks for it.
+- A light sensor (Hue outdoor, IKEA VALLHORN) could later send the same factor to
+  the engine instead.
 
 ## Auto mode
 
@@ -314,7 +338,7 @@ Each step runs on its own.
 9. NixOS module (mDNS must cross VLANs for HomeKit).
 10. Schedule per weekday, keyframe curves, room daylight, need-based `adapt`.
 11. Staging (`stages`, custom `staging` block, hysteresis, cross-fade).
-12. Need picks stages, brightness curve lights them.
+12. Need picks stages, brightness curve lights them; weather factor from Open-Meteo.
 
 ## Code style
 

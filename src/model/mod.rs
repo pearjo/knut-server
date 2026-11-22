@@ -35,6 +35,15 @@ pub(crate) struct Location {
     pub lon: f64,
 }
 
+/// Where the weather factor for room daylight comes from (`weather` in the
+/// DSL). See [`crate::weather`].
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum WeatherSource {
+    /// The Open-Meteo forecast service, queried for the `location`.
+    OpenMeteo,
+}
+
 /// Wake and bed time of one weekday in minutes after that day's midnight.
 /// A bedtime after midnight is 1440 or more and still belongs to this day.
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
@@ -279,6 +288,8 @@ pub(crate) enum EntityKind {
 #[derive(Debug, Clone)]
 pub(crate) struct Model {
     pub location: Option<Location>,
+    /// `None`: room daylight assumes a clear sky.
+    pub weather: Option<WeatherSource>,
     pub homekit: HomeKitConfig,
     /// Indexed by `Weekday::num_days_from_sunday`.
     pub schedule: Option<[ScheduleDay; 7]>,

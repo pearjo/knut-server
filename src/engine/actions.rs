@@ -216,7 +216,8 @@ impl Engine {
         (need - daylight).clamp(0.0, 1.0)
     }
 
-    /// Daylight (0–1) in the room of the entity at `path`; 0 for a room
+    /// Daylight (0–1) in the room of the entity at `path`: the clear-sky
+    /// estimate from the sun, times the weather factor. 0 for a room
     /// without a daylight profile, or before the sun is known.
     fn room_daylight(&self, path: &str) -> f64 {
         let room_name = path.split('/').next().unwrap_or(path);
@@ -225,7 +226,7 @@ impl Engine {
             .room(room_name)
             .and_then(|room| room.daylight.as_ref());
         match (profile, self.sun) {
-            (Some(profile), Some(sun)) => profile.at(sun),
+            (Some(profile), Some(sun)) => profile.at(sun) * self.weather_factor(),
             _ => 0.0,
         }
     }

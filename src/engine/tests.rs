@@ -253,6 +253,33 @@ async fn an_override_replaces_need_and_brightness() {
 }
 
 #[tokio::test]
+async fn weather_scales_room_daylight() {
+    let mut h = harness("weather");
+    let (weather, factor) = watch::channel(0.4);
+    h.engine.weather = Some(factor);
+    // Clear-sky daylight 0.5, under clouds 0.5 × 0.4 = 0.2.
+    h.engine.sun = Some(sun::SunPosition {
+        elevation: 30.0,
+        azimuth: 0.0,
+    });
+    h.homekit("Kitchen/Spots", Change::On(true)).await;
+
+    let adapt_spots = adapt(&["Kitchen/Spots"], need_and_brightness(0.8, 70.0));
+    h.engine
+        .execute(adapt_spots.clone(), Origin::Automation)
+        .await;
+    assert_eq!(
+        h.lit("Kitchen/spot1"),
+        Some(70.0),
+        "a need of 0.6 takes both stages"
+    );
+
+    weather.send(1.0).unwrap();
+    h.engine.execute(adapt_spots, Origin::Automation).await;
+    assert_eq!(h.lit("Kitchen/spot1"), None, "a clear sky leaves 0.3");
+}
+
+#[tokio::test]
 async fn staging_follows_overrides_and_adapt() {
     let mut h = harness("staging");
     let lights = |h: &Harness| {

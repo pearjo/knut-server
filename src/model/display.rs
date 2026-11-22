@@ -4,7 +4,7 @@ use std::fmt;
 
 use super::{
     entity_name, AdapterConfig, BrightnessMapping, Group, Model, Room, ScheduleDay, Staging,
-    TriggerKind,
+    TriggerKind, WeatherSource,
 };
 
 /// Weekday names in `Weekday::num_days_from_sunday` order, as the schedule
@@ -24,6 +24,10 @@ impl fmt::Display for Model {
         match &self.location {
             Some(location) => writeln!(f, "location  {:.4}, {:.4}", location.lat, location.lon)?,
             None => writeln!(f, "location  (none, sun triggers disabled)")?,
+        }
+        match self.weather {
+            Some(WeatherSource::OpenMeteo) => writeln!(f, "weather   Open-Meteo")?,
+            None => writeln!(f, "weather   (none, daylight assumes a clear sky)")?,
         }
         writeln!(
             f,

@@ -47,6 +47,7 @@
 //! | [`adapter`] | Talking to devices: [`zigbee`](adapter::zigbee) and [`hue`](adapter::hue). |
 //! | [`homekit`] | The HAP bridge; it talks only to the engine, never to adapters.         |
 //! | [`sun`]     | Sun position, computed locally.                                         |
+//! | [`weather`] | The weather factor for room daylight, from Open-Meteo.                  |
 //! | [`store`]   | Persistent state: accessory ids and auto flags.                         |
 //!
 //! Every module is private to the crate. Open these docs with
@@ -67,5 +68,6 @@ mod model;
 mod script;
 mod store;
 mod sun;
+mod weather;
 
 pub use commands::{check, discover, run, set, unpair};

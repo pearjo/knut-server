@@ -12,7 +12,7 @@ use tokio::sync::mpsc;
 use crate::adapter::{self, Adapter, Adapters, LightCommand};
 use crate::model::{self, AdapterConfig, Model, Staging};
 use crate::script::{self, Script};
-use crate::{control, engine, homekit, store};
+use crate::{control, engine, homekit, store, weather};
 
 /// Loads and validates `config`, then prints the model.
 pub fn check(config: &Path) -> Result<()> {
@@ -228,6 +228,13 @@ pub async fn run(config: &Path, state_dir: &Path) -> Result<()> {
         .context("cannot start HomeKit")?;
 
     let engine = engine::Engine::new(Arc::clone(&model), script, adapters, store, updates_tx);
+    let engine = match (model.weather, &model.location) {
+        (Some(model::WeatherSource::OpenMeteo), Some(location)) => {
+            log::info!("weather from Open-Meteo");
+            engine.with_weather(weather::start(location))
+        }
+        _ => engine,
+    };
     // mruby is single-threaded, so the engine stays on this thread.
     let local = tokio::task::LocalSet::new();
     local

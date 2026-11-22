@@ -13,7 +13,11 @@ sensors, the sun and the clock, and exposes groups and scenes to Apple Home.
 The whole home is described in a Ruby DSL; there is no frontend.
 
 Knut is **not** a general home-automation platform: no plugin system, no
-web UI, no device types beyond lights and sensors, no cloud services.
+web UI, no device types beyond lights and sensors, no cloud services. The
+one exception is the weather factor from Open-Meteo: it only runs when the
+config asks for it (`weather :open_meteo`), needs no account and gets only
+the location, because a clear-sky daylight estimate subtracts far too much
+light on dull days.
 
 Rust and the DSL were chosen because they let people read what the program
 does. Code that is correct but hard to follow defeats that choice. Every
@@ -46,6 +50,7 @@ config.rb ──> script (mruby + prelude/) ──> model ──> engine ──>
 | `adapter`  | Talks to devices: `zigbee` (MQTT), `hue` (CLIP v2).                                 |
 | `homekit`  | The HomeKit bridge. Sees only groups, exposed lights, scenes and the Auto switch.   |
 | `sun`      | Sun position and daylight, computed locally.                                        |
+| `weather`  | The weather factor for room daylight, from Open-Meteo.                              |
 | `store`    | Persistent state: accessory ids, auto flags.                                        |
 
 ### Why a Ruby DSL?
@@ -95,7 +100,8 @@ Use these words in code, comments, logs and docs, and only in this sense.
 | **Demand**          | The need before room daylight is subtracted, usually a curve over the day.                         |
 | **Brightness**      | 0–100: what each light that is on gets in auto, from its own curve, before its mapping.            |
 | **Value**           | 0–100: what HomeKit shows for a group, the mean brightness over all its lights; a user sets it.    |
-| **Daylight**        | How much light a room gets from the sun right now, 0–1.                                            |
+| **Daylight**        | How much light a room gets from the sun right now, 0–1: clear-sky estimate × weather factor.       |
+| **Weather factor**  | 0–1: how much of the clear-sky daylight comes through the clouds.                                  |
 | **Stage**           | A set of lights in a group that is switched on together. **Staging** picks how many stages are on. |
 | **Mapping**         | A per-light function from the brightness it receives to the brightness it shows.                   |
 | **Auto / override** | An entity in auto follows `adapt`; an overridden one keeps what the user set.                      |

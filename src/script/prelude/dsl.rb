@@ -20,6 +20,19 @@ module Knut
       Internal.model[:location] = { lat: lat, lon: lon, line: Internal.location }
     end
 
+    # Where Knut learns how cloudy it is, to scale room daylight. The only
+    # source is `:open_meteo`, a free forecast service that gets the
+    # `location`. Without it, daylight assumes a clear sky.
+    #
+    #   weather :open_meteo
+    def weather(source)
+      Internal.fail("weather is already set") if Internal.model[:weather]
+      unless WEATHER_SOURCES.include?(source)
+        Internal.fail("weather takes :open_meteo, got #{source.inspect}")
+      end
+      Internal.model[:weather] = { source: source.to_s, line: Internal.location }
+    end
+
     # How the bridge appears in Apple Home. `pin:` is the setup code; without
     # it Knut picks one. `host:` is the address to serve on.
     #

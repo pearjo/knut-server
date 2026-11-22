@@ -73,6 +73,26 @@ Where the home is. Knut computes the sun's position from it locally.
 
 Needed for `"Sun"` triggers and room daylight. Set it once.
 
+### `weather`
+
+```ruby
+weather :open_meteo
+```
+
+Where Knut learns how cloudy it is. Room [daylight](#daylight) is
+estimated for a clear sky; with `weather`, Knut scales it by how much of
+that light actually comes through. On a dull winter day less daylight is
+subtracted from the need, so more stages stay on.
+
+The only source is `:open_meteo`, the free [Open-Meteo](https://open-meteo.com)
+forecast service (DWD's ICON model). Knut sends it the `location` every
+15 minutes; nothing else leaves the house. If it cannot be reached, Knut
+keeps the last value for an hour, then assumes half a clear sky, and logs
+a warning.
+
+Needs `location`. Optional; without it daylight assumes a clear sky. Set
+it once.
+
 ### `homekit`
 
 ```ruby
@@ -145,7 +165,8 @@ daylight 0.4, facing: [:south, :west]
 
 How much daylight the room gets. Knut subtracts it from the need of the
 room's groups when it adapts them (see [`adapt`](#adapt)), so fewer
-stages are on while the sun helps.
+stages are on while the sun helps. The estimate assumes a clear sky;
+[`weather`](#weather) scales it by the clouds.
 
 | Argument | Value |
 |---|---|

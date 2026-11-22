@@ -14,6 +14,8 @@ module Knut
 
   ADAPTER_KINDS = [:hue, :zigbee]
 
+  WEATHER_SOURCES = [:open_meteo]
+
   # In Time#wday order.
   WEEKDAYS = [:sunday, :monday, :tuesday, :wednesday, :thursday, :friday, :saturday]
 
@@ -22,6 +24,7 @@ module Knut
   module Internal
     @model = {
       location: nil,
+      weather: nil,
       homekit: nil,
       schedule: nil,
       adapters: [],
