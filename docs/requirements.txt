@@ -1,4 +1,4 @@
 pydata-sphinx-theme
 sphinx-copybutton
-docutils==0.16
+docutils==0.23.1
 sphinx==3.0.3
